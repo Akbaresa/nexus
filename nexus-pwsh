@@ -1,0 +1,403 @@
+$file = @'
+# ==========================================
+# 1. INITIALIZATION
+# ==========================================
+# Pastikan oh-my-posh terinstall atau comment baris ini jika error
+if (Get-Command oh-my-posh -ErrorAction SilentlyContinue) {
+    oh-my-posh init pwsh --config 'C:\Users\esa\AppData\Local\Programs\oh-my-posh\themes\night-owl.omp.json' | Invoke-Expression
+}
+
+# ==========================================
+# 2. UTILITY FUNCTIONS
+# ==========================================
+function docs { notepad "C:\docs.txt" }
+function todo { notepad "C:\Users\esa\Documents\todo.txt" }
+
+# Shortcut functions
+function php74 { & "C:\laragon\bin\php\php-7.4.19-Win32-vc15-x64\php.exe" @args }
+function php81 { & "C:\laragon\bin\php\php-8.1.33-Win32-vs16-x64\php.exe" @args }
+function php82 { & "C:\laragon\bin\php\php-8.2.27-Win32-vs16-x64\php.exe" @args }
+function php83 { & "C:\laragon\bin\php\php-8.3.16-Win32-vs16-x64\php.exe" @args }
+
+# ==========================================
+# 3. ESA DEV (STABLE SSH EDITION)
+# ==========================================
+function nexus {
+    $OldErrorAction = $ErrorActionPreference
+    $ErrorActionPreference = "SilentlyContinue"
+    $OriginalTitle = $Host.UI.RawUI.WindowTitle
+    $Host.UI.RawUI.WindowTitle = "ESA DEV /// SYSTEM OVERRIDE"
+    
+    # Global Cache
+    $Global:WeatherCache = "Checking..."
+    $Global:PublicIPCache = "Checking..."
+    $Global:WebCheckTime = [DateTime]::MinValue
+
+    # --- UI HELPERS ---
+    function Write-At {
+        param([int]$x, [int]$y, [string]$Text, [string]$Color="Gray", [string]$BgColor="Black")
+        try {
+            $curX = [Console]::CursorLeft; $curY = [Console]::CursorTop
+            [Console]::SetCursorPosition($x, $y)
+            Write-Host $Text.PadRight(42) -ForegroundColor $Color -BackgroundColor $BgColor -NoNewline
+            [Console]::SetCursorPosition($curX, $curY) 
+        } catch {}
+    }
+
+    function Clear-LeftPane {
+        param([int]$StartRow, [int]$EndRow, [int]$Width=45)
+        for ($i = $StartRow; $i -le $EndRow; $i++) { Write-At 0 $i (" " * $Width) }
+    }
+
+    function Draw-MainHeader {
+        Clear-Host
+        Write-Host "
+        ███████╗███████╗ █████╗        ██████╗ ███████╗██╗   ██╗
+        ██╔════╝██╔════╝██╔══██╗      ██╔══██╗██╔════╝██║   ██║
+        █████╗  ███████╗███████║      ██║  ██║█████╗  ██║   ██║
+        ██╔══╝  ╚════██║██╔══██║      ██║  ██║██╔══╝  ╚██╗ ██╔╝
+        ███████╗███████║██║  ██║      ██████╔╝███████╗ ╚████╔╝
+        ╚══════╝╚══════╝╚═╝  ╚═╝      ╚═════╝ ╚══════╝  ╚═══╝
+        :: COMMAND CENTER ::" -ForegroundColor Cyan
+        
+        $timeStr = Get-Date -Format 'HH:mm:ss'
+        Write-Host ("    [USER]: {0}  |  [TIME]: {1}" -f $env:USERNAME, $timeStr) -ForegroundColor DarkGray
+        Write-Host "    $('-'*140)" -ForegroundColor DarkCyan
+        Write-Host "    Gunakan Panah Atas/Bawah/Kanan/Kiri + Enter`n" -ForegroundColor Yellow
+    }
+
+    # --- SIDEBAR LOGIC ---
+    function Init-SidebarStatic {
+        param([int]$StartY, [int]$ColMid, [int]$ColRight)
+        Write-At $ColMid ($StartY - 2) " :: SYSTEM VITAL ::" "Cyan"
+        Write-At $ColMid ($StartY + 7) " :: DEV TOOLS ::" "Cyan"
+        Write-At $ColMid ($StartY + 10) " :: NETWORK ::" "Cyan"
+        Write-At $ColRight ($StartY - 2) " :: TOP APPS (GROUPED) ::" "Cyan"
+    }
+
+    function Get-Bar {
+        param([int]$Percent, [int]$Width=15, [string]$HighColor="Red")
+        $filled = [math]::Floor(($Percent / 100) * $Width)
+        $empty = $Width - $filled; if ($filled -gt $Width) { $filled = $Width; $empty = 0 }
+        $barStr = ("█" * $filled) + ("░" * $empty)
+        $color = if ($Percent -gt 85) { $HighColor } elseif ($Percent -gt 60) { "Yellow" } else { "Green" }
+        return @{Str=$barStr; Col=$color}
+    }
+
+    function Update-Sidebar {
+        param([int]$StartY, [int]$ColMid, [int]$ColRight)
+        
+        if ((Get-Date) -ge $Global:WebCheckTime) {
+            try { $Global:WeatherCache = (Invoke-RestMethod "wttr.in/?format=%c+%t" -TimeoutSec 1).Trim() } catch { $Global:WeatherCache = "N/A" }
+            try { $Global:PublicIPCache = (Invoke-RestMethod "ifconfig.me/ip" -TimeoutSec 1).Trim() } catch { $Global:PublicIPCache = "N/A" }
+            $Global:WebCheckTime = (Get-Date).AddMinutes(5)
+        }
+
+        # 1. SYSTEM VITAL
+        $y = $StartY
+        $os = Get-CimInstance Win32_OperatingSystem
+        $totalRam = $os.TotalVisibleMemorySize / 1MB
+        $freeRam = $os.FreePhysicalMemory / 1MB
+        $ramPercent = [math]::Round((($totalRam - $freeRam) / $totalRam) * 100)
+        $ramBar = Get-Bar $ramPercent
+        Write-At $ColMid $y " 🧠 RAM  : [$($ramBar.Str)] $ramPercent%" $ramBar.Col
+        $y += 1
+
+        $d = Get-PSDrive C -ErrorAction SilentlyContinue
+        $usedP = [math]::Round(($d.Used / ($d.Used + $d.Free)) * 100)
+        $dBar = Get-Bar $usedP
+        Write-At $ColMid $y " 💾 HDD  : [$($dBar.Str)] $usedP%" $dBar.Col
+        $y += 1
+        Write-At $ColMid $y "           Free: $([math]::Round($d.Free/1GB,1)) GB" "DarkGray"
+        $y += 1
+        Write-At $ColMid $y " ⛅ WTHR : $Global:WeatherCache" "White"
+        
+        # 2. DEV TOOLS
+        $y = $StartY + 8
+        $phpVer = (php -v 2>$null | Select -First 1).Split(" ")[1]
+        $nodeVer = node -v 2>$null
+        $npmVer = npm -v 2>$null
+        Write-At $ColMid $y " PHP: $phpVer | Node: $nodeVer | NPM: $npmVer" "Green"
+        
+        # 3. NETWORK
+        $y = $StartY + 11
+        $ping = Test-Connection "8.8.8.8" -Count 1 -ErrorAction SilentlyContinue
+        $pingMs = if ($ping) { "$($ping.ResponseTime) ms" } else { "TIMEOUT" }
+        $pingColor = if ($ping.ResponseTime -lt 50) { "Green" } else { "Red" }
+        Write-At $ColMid $y " 🌐 PING Google : $pingMs" $pingColor
+        $y += 1
+        Write-At $ColMid $y " 🌍 Public IP   : $Global:PublicIPCache" "Yellow"
+        $y += 1
+
+        $allIps = Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.InterfaceAlias -notlike "*Loopback*" } | Sort-Object InterfaceIndex
+        foreach ($ip in $allIps) {
+            $name = $ip.InterfaceAlias
+            if ($name.Length -gt 25) { $name = $name.Substring(0, 22) + ".." }
+            $netColor = "Gray"
+            if ($name -match "Wi-Fi") { $netColor = "Green" } elseif ($name -match "Ethernet") { $netColor = "Cyan" }
+            Write-At $ColMid $y " $name : $($ip.IPAddress)" $netColor
+            $y++
+        }
+
+        # 4. TOP PROCESSES
+        $y = $StartY
+        $procs = Get-Process | Group-Object ProcessName | Select-Object Name, @{N='TotalMem';E={($_.Group | Measure-Object WorkingSet -Sum).Sum}} | Sort-Object TotalMem -Descending | Select-Object -First 15
+        $maxProcRam = ($procs | Measure-Object -Property TotalMem -Maximum).Maximum
+        $barMaxLen = 10
+        foreach ($p in $procs) {
+            $memMB = [math]::Round($p.TotalMem / 1MB, 0)
+            $name = $p.Name
+            if ($name.Length -gt 15) { $name = $name.Substring(0, 12) + ".." }
+            $barFill = 0; if ($maxProcRam -gt 0) { $ratio = $p.TotalMem / $maxProcRam; $barFill = [math]::Round($ratio * $barMaxLen) }
+            $pBar = ("█" * $barFill) + ("░" * ($barMaxLen - $barFill))
+            $pColor = "DarkGray"; if ($memMB -gt 1000) { $pColor = "Red" } elseif ($memMB -gt 500) { $pColor = "Yellow" }
+            $line = "{0,-16} {1} {2,5} MB" -f $name, $pBar, $memMB
+            Write-At $ColRight $y $line $pColor
+            $y++
+        }
+    }
+
+    # --- MAIN MENU ENGINE ---
+    function Show-DualPaneMenu {
+        param([string[]]$Options, [string]$Title="COMMAND CENTER")
+        $idx = 0; $max = $Options.Count - 1
+        try { [Console]::CursorVisible = $false } catch {}
+        $menuStartY = 11; $colMid = 50; $colRight = 94
+        Draw-MainHeader
+        Write-At 0 7 (":: $Title ::".PadRight(40)) "Cyan"
+        Init-SidebarStatic $menuStartY $colMid $colRight
+        for ($i = 0; $i -le $max; $i++) { Write-At 4 ($menuStartY + $i) "  $($Options[$i])  " "Gray" }
+        $forceRenderMenu = $true; $nextStatsUpdate = [DateTime]::MinValue 
+
+        while ($true) {
+            if ($forceRenderMenu) {
+                for ($i = 0; $i -le $max; $i++) {
+                    $yPos = $menuStartY + $i
+                    if ($i -eq $idx) { Write-At 4 $yPos "> $($Options[$i])  " "Black" "DarkGreen" } 
+                    else { Write-At 4 $yPos "  $($Options[$i])  " "Gray" "Black" }
+                }
+                $forceRenderMenu = $false
+            }
+            if ((Get-Date) -ge $nextStatsUpdate) { Update-Sidebar $menuStartY $colMid $colRight; $nextStatsUpdate = (Get-Date).AddSeconds(5) }
+            if ($Host.UI.RawUI.KeyAvailable) {
+                $key = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown"); switch ($key.VirtualKeyCode) {
+                    38 { $idx--; if ($idx -lt 0) { $idx = $max }; $forceRenderMenu = $true } 
+                    40 { $idx++; if ($idx -gt $max) { $idx = 0 }; $forceRenderMenu = $true } 
+                    13 { try { [Console]::CursorVisible = $true } catch {}; return $idx } 
+                    27 { try { [Console]::CursorVisible = $true } catch {}; return -1 } 
+                }
+            } else { Start-Sleep -Milliseconds 50 }
+        }
+    }
+
+    # --- TEXT SELECTOR ---
+    function Show-TextSelector {
+        param([string]$Title, [string[]]$Options)
+        $idx = 0; $max = $Options.Count - 1
+        try { [Console]::CursorVisible = $false } catch {}
+        while($true) {
+            Clear-Host; Write-Host "`n    :: $Title ::`n" -ForegroundColor Cyan; Write-Host "    $('-'*50)`n" -ForegroundColor DarkCyan
+            for($i=0;$i -le $max;$i++) {
+                if($i -eq $idx) { Write-Host "    > $($Options[$i])" -ForegroundColor Black -BackgroundColor DarkGreen }
+                else { Write-Host "       $($Options[$i])" -ForegroundColor Gray }
+            }
+            $k = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown").VirtualKeyCode
+            if($k -eq 38){$idx--;if($idx -lt 0){$idx=$max}}
+            if($k -eq 40){$idx++;if($idx -gt $max){$idx=0}}
+            if($k -eq 13){try{[Console]::CursorVisible=$true}catch{};return $Options[$idx]}
+            if($k -eq 27){return $null}
+        }
+    }
+
+    # --- MODULE: SSH MANAGER (FIXED SIMPLE) ---
+    function Module-SSHManager {
+        $servers = @(
+            @{ Name = "Server Kamu (satu)"; IP = "IP_SSH"; Pass = "GANTI_PASS_SERVER_3" },
+            @{ Name = "Server Kamu (dua)"; IP = "IP_SSH"; Pass = "GANTI_PASS_SERVER_2" }
+        )
+
+        while ($true) {
+            $menuItems = $servers | ForEach-Object { "$($_.Name) ($($_.IP))" }
+            $menuItems += "[ BACK ]"
+            
+            $selectionIdx = Show-DualPaneMenu $menuItems "SSH MANAGER (ROOT)"
+            if ($selectionIdx -eq $servers.Count -or $selectionIdx -eq -1) { return } 
+            
+            $target = $servers[$selectionIdx]
+            
+            Set-Clipboard -Value $target.Pass
+            Clear-Host; Draw-MainHeader
+            Write-Host "`n    🚀 CONNECTING TO: $($target.Name)" -ForegroundColor Cyan
+            Write-Host "    🔑 Password copied to Clipboard!" -ForegroundColor Green
+            Start-Sleep -Seconds 1
+            
+            Start-Process "wt" -ArgumentList "-w 0 nt --title `"$($target.Name)`" ssh root@$($target.IP)"
+        }
+    }
+
+    # --- MODULE: PHP SWITCHER (NEW) ---
+    function Module-PhpSwitcher {
+        $phpVersions = @(
+            @{ Ver="7.4"; Path="C:\laragon\bin\php\php-7.4.19-Win32-vc15-x64" },
+            @{ Ver="8.1"; Path="C:\laragon\bin\php\php-8.1.33-Win32-vs16-x64" },
+            @{ Ver="8.2"; Path="C:\laragon\bin\php\php-8.2.27-Win32-vs16-x64" },
+            @{ Ver="8.3"; Path="C:\laragon\bin\php\php-8.3.16-Win32-vs16-x64" }
+        )
+
+        while($true) {
+            $menuItems = $phpVersions | ForEach-Object { "PHP $($_.Ver)" }
+            $menuItems += "[ BACK ]"
+
+            $selected = Show-TextSelector "SWITCH PHP VERSION (CLI)" $menuItems
+            if ($selected -eq "[ BACK ]" -or $null -eq $selected) { return }
+
+            $ver = $selected.Split(" ")[1]
+            $target = $phpVersions | Where-Object { $_.Ver -eq $ver }
+
+            if ($target) {
+                # 1. Ambil Path proses saat ini
+                $currentPath = [Environment]::GetEnvironmentVariable("Path", "Process")
+                $pathParts = $currentPath -split ';'
+                # 2. Hapus referensi laragon php lama biar bersih
+                $cleanParts = $pathParts | Where-Object { $_ -notlike "*\laragon\bin\php\*" }
+                
+                # 3. Inject Path baru di awal
+                $newPath = "$($target.Path);$($cleanParts -join ';')"
+                [Environment]::SetEnvironmentVariable("Path", $newPath, "Process")
+
+                # 4. Feedback UI
+                Clear-Host; Draw-MainHeader
+                Write-Host "`n    ✅ PHP Switched to version $ver" -ForegroundColor Green
+                Write-Host "    📂 Path: $($target.Path)" -ForegroundColor DarkGray
+                Write-Host "    👉 Checking version..." -ForegroundColor Yellow
+                & "php" -v
+                Read-Host "`n    Press Enter to continue..."
+                return 
+            }
+        }
+    }
+
+    # --- OTHER MODULES ---
+    function Module-TaskManager {
+        while($true) {
+            Clear-Host; Draw-MainHeader; Write-Host "    :: TASK KILLER ::`n" -ForegroundColor Red
+            $procs = Get-Process | Sort-Object WorkingSet -Descending | Select-Object -First 20
+            $menuItems = @(); foreach ($p in $procs) { $mb = [math]::Round($p.WorkingSet / 1MB, 0); $menuItems += "$($p.ProcessName) (ID: $($p.Id)) - ${mb} MB" }
+            $menuItems += "[ BACK ]"
+            $target = Show-TextSelector "SELECT PROCESS TO KILL" $menuItems
+            if ($target -eq "[ BACK ]" -or $null -eq $target) { return }
+            if ($target -match "ID: (\d+)") {
+                $pidToKill = $matches[1]; $procName = $target.Split(" ")[0]
+                $confirm = Show-TextSelector "KILL $procName ($pidToKill)?" @("NO - CANCEL", "YES - TERMINATE")
+                if ($confirm -like "YES*") { Stop-Process -Id $pidToKill -Force -ErrorAction SilentlyContinue; Write-Host "`n    💥 Terminated." -ForegroundColor Red; Start-Sleep 1 }
+            }
+        }
+    }
+
+    function Show-ExplorerNavigator {
+        param([string]$StartPath)
+        $currentPath = $StartPath; $idx = 0; try { [Console]::CursorVisible = $false } catch {}
+        $menuStartY = 11; $colMid = 50; $colRight = 94
+        Draw-MainHeader; Init-SidebarStatic $menuStartY $colMid $colRight
+        $nextStatsUpdate = [DateTime]::MinValue; $forceRenderList = $true
+        while ($true) {
+            if ((Get-Date) -ge $nextStatsUpdate) { Update-Sidebar $menuStartY $colMid $colRight; $nextStatsUpdate = (Get-Date).AddSeconds(5) }
+            if ($forceRenderList) {
+                Write-At 4 ($menuStartY - 2) "DIR: $currentPath" "Magenta" "Black"; Write-At 4 ($menuStartY - 1) "-------------------------------------------" "DarkGray" "Black"
+                $folders = Get-ChildItem -Path $currentPath -Directory
+                $folderList = @(); if ($currentPath -ne $StartPath) { $folderList += ".. [BACK]" }; $folderList += $folders.Name
+                $max = $folderList.Count - 1; if ($idx -gt $max) { $idx = 0 }; if ($max -lt 0) { $idx = -1 }
+                $startView = 0; if ($idx -gt 15) { $startView = $idx - 15 }; $endView = $startView + 18; if ($endView -gt $max) { $endView = $max }
+                Clear-LeftPane $menuStartY ($menuStartY + 20) 45
+                if ($max -eq -1) { Write-At 4 $menuStartY "(Folder Kosong)" "Red" } 
+                else {
+                    $printRow = 0
+                    for ($i = $startView; $i -le $endView; $i++) {
+                        $displayName = $folderList[$i]; if ($displayName.Length -gt 35) { $displayName = $displayName.Substring(0,32) + ".." }; if ($folderList[$i] -ne ".. [BACK]") { $displayName = "📂 " + $displayName }
+                        $yPos = $menuStartY + $printRow; if ($i -eq $idx) { Write-At 4 $yPos "> $displayName" "Black" "DarkGreen" } else { Write-At 4 $yPos "  $displayName" "Gray" "Black" }; $printRow++
+                    }
+                }
+                $forceRenderList = $false
+            }
+            if ($Host.UI.RawUI.KeyAvailable) {
+                $key = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown"); $vKey = $key.VirtualKeyCode
+                if ($vKey -eq 38 -and $max -ge 0) { $idx--; if ($idx -lt 0) { $idx = $max }; $forceRenderList = $true } 
+                if ($vKey -eq 40 -and $max -ge 0) { $idx++; if ($idx -gt $max) { $idx = 0 }; $forceRenderList = $true } 
+                if ($vKey -eq 37 -or $vKey -eq 8) { if ($currentPath -ne $StartPath) { $currentPath = Split-Path $currentPath -Parent; $idx = 0; $forceRenderList = $true } }
+                if ($vKey -eq 39 -and $max -ge 0) { $sel = $folderList[$idx]; if ($sel -ne ".. [BACK]") { $currentPath = Join-Path $currentPath $sel; $idx = 0; $forceRenderList = $true } }
+                if ($vKey -eq 13 -and $max -ge 0) { $sel = $folderList[$idx]; if ($sel -eq ".. [BACK]") { $currentPath = Split-Path $currentPath -Parent; $idx = 0; $forceRenderList = $true } else { try {[Console]::CursorVisible=$true}catch{}; return Join-Path $currentPath $sel } }
+                if ($vKey -eq 27) { return $null }
+            } else { Start-Sleep -Milliseconds 50 }
+        }
+    }
+
+    function Module-GitManager {
+        $targetDir = "D:\coding"
+        if (!(Test-Path $targetDir)) { Write-Host "Err: Coding dir not found" -ForegroundColor Red; Start-Sleep 1; return }
+        $pPath = Show-ExplorerNavigator $targetDir; if (!$pPath) { return }
+        if (!(Test-Path (Join-Path $pPath ".git"))) { Clear-Host; Write-Host "`n    [ERROR] Not a GIT Repo!" -ForegroundColor Red; Start-Sleep 2; return }
+        Set-Location $pPath
+        while ($true) {
+            $menu = @("1. GIT PULL", "2. GIT PUSH", "3. GIT ADD .", "4. GIT COMMIT", "5. GIT LOG", "6. BACK")
+            $sel = Show-DualPaneMenu $menu "GIT: $(Split-Path $pPath -Leaf)"
+            switch ($sel) {
+                0 { Clear-Host; git pull; Read-Host }
+                1 { Clear-Host; git push; Read-Host }
+                2 { git add .; Write-Host "Added." -ForegroundColor Green; Start-Sleep 1 }
+                3 { Clear-Host; git status -s; $m = Read-Host "`nMsg"; if($m){git commit -m "$m"} }
+                4 { 
+                    Clear-Host
+                    $fmt = "%C(yellow)%h%Creset %C(auto)%d%Creset %s %C(bold cyan)<%an>%Creset %C(green)(%cr)%Creset"
+                    git log --stat --graph "--pretty=format:$fmt"
+                    Read-Host 
+                }
+                5 { return }
+            }
+        }
+    }
+
+    function Module-RunDev {
+        $targetDir = "D:\coding"
+        if (!(Test-Path $targetDir)) { Write-Host "Err: Coding dir not found" -ForegroundColor Red; Start-Sleep 1; return }
+        $pPath = Show-ExplorerNavigator $targetDir; if (!$pPath) { return }
+        $pName = Split-Path $pPath -Leaf
+        $mChoice = Show-TextSelector "RUN MODE: $pName" @("PHP (Laragon)", "NPM RUN DEV", "NPM RUN BUILD", "NPM START")
+        
+        if ($mChoice -like "PHP*") {
+            $phpChoice = Show-TextSelector "PHP VERSION" @("PHP 7.4", "PHP 8.1", "PHP 8.2", "PHP 8.3")
+            $phpExe = switch ($phpChoice) {
+                "PHP 7.4" { "C:\laragon\bin\php\php-7.4.19-Win32-vc15-x64\php.exe" }
+                "PHP 8.1" { "C:\laragon\bin\php\php-8.1.33-Win32-vs16-x64\php.exe" }
+                "PHP 8.2" { "C:\laragon\bin\php\php-8.2.27-Win32-vs16-x64\php.exe" }
+                "PHP 8.3" { "C:\laragon\bin\php\php-8.3.16-Win32-vs16-x64\php.exe" }
+            }
+            $octet=1; $port=8000; while($true) { if(Get-NetTCPConnection -LocalAddress "127.0.0.$octet" -LocalPort $port -EA SilentlyContinue){$octet++}else{break} }
+            $docRoot = ""; if (Test-Path (Join-Path $pPath "public")) { $docRoot = "-t public" }
+            Start-Process "wt" -ArgumentList "-w 0 nt -d `"$pPath`" --title `"$pName (PHP)`" powershell -NoExit -Command `"& '$phpExe' -S 127.0.0.$($octet):$port $docRoot`""
+        } elseif ($mChoice -like "NPM*") {
+            $cmd = "dev"; if($mChoice -like "*BUILD"){$cmd="build"}; if($mChoice -like "*START"){$cmd="start"}
+            Start-Process "wt" -ArgumentList "-w 0 nt -d `"$pPath`" --title `"$pName (NPM)`" powershell -NoExit -Command `"npm run $cmd`""
+        }
+    }
+
+    function Module-Services { Draw-MainHeader; $s = Read-Host "    Search Service: "; if ($s) { Get-Service "*$s*" | Select Name, Status | Format-Table -HideTableHeaders; Read-Host "    Press Enter..." } }
+    function Module-Cleaner { Draw-MainHeader; $p = "$env:LOCALAPPDATA\Temp"; $c = (Get-ChildItem $p -Recurse -Force -EA SilentlyContinue).Count; Write-Host "    Files: $c" -ForegroundColor Yellow; if ((Read-Host "    Clean? (Y/N)") -eq 'Y') { Get-ChildItem $p -Recurse -Force | Remove-Item -Force -Recurse -EA SilentlyContinue; Write-Host "    Done." -ForegroundColor Green; Start-Sleep 1 } }
+    function Module-Network { Draw-MainHeader; Get-NetIPAddress | Where-Object {$_.AddressFamily -eq 'IPv4' -and $_.InterfaceAlias -notlike '*Loopback*'} | Select IPAddress, InterfaceAlias | Format-Table -HideTableHeaders; Read-Host "`n    Press Enter..." }
+
+    while ($true) {
+        $menu = @("1. NETWORK INFO", "2. SERVICES", "3. TEMP CLEANER", "4. PROJECT RUNNER", "5. GIT MANAGER", "6. TASK MANAGER", "7. SSH MANAGER", "8. PHP SWITCHER", "9. EXIT ESA DEV")
+        $sel = Show-DualPaneMenu $menu
+        switch ($sel) {
+            0 { Module-Network }
+            1 { Module-Services }
+            2 { Module-Cleaner }
+            3 { Module-RunDev }
+            4 { Module-GitManager }
+            5 { Module-TaskManager }
+            6 { Module-SSHManager }
+            7 { Module-PhpSwitcher }
+            8 { $Host.UI.RawUI.WindowTitle = $OriginalTitle; $ErrorActionPreference = $OldErrorAction; [Console]::CursorVisible = $true; Clear-Host; return }
+        }
+    }
+}
+'@
