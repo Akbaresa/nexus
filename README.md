@@ -72,18 +72,11 @@ Sebelum menggunakan, Anda **HARUS** mengedit variabel di dalam script agar sesua
 ## 📦 Instalasi
 
 ### Opsi 1: Masukkan ke PowerShell Profile (Permanen)
-1.  Buka PowerShell dan ketik `notepad $PROFILE`.
-2.  Paste seluruh isi script ke dalam file tersebut.
-3.  Simpan dan restart PowerShell.
-4.  Ketik `nexus` untuk menjalankan.
-
-### Opsi 2: Simpan sebagai Script
-1.  Simpan kode sebagai `esa-dev.ps1`.
-2.  Jalankan dengan perintah:
-    ```powershell
-    . .\esa-dev.ps1
-    nexus
-    ```
+1.  Jalankan nexus.txt langsung ke powershell anda copas dan enter
+2.  kalau mau lihat kode nya pakai 
+```
+NOTEPAD $PROFILE
+```
 
 ## 🎮 Cara Penggunaan
 
